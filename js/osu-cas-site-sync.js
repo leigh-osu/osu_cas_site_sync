@@ -237,10 +237,11 @@
                   ? new URL(data.url, new URL(domainUrl).origin).toString()
                   : data.url;
                 if (checkbox.checked) {
-                  // The sync window always goes to the single D7 host, by
-                  // node id -- aliases can collide across domains on the
-                  // one D7 site, and its hostname does not vary per domain.
-                  const prodUrl = el.dataset.siteSyncProdBase + '/node/' + data.nid;
+                  // The response names the destination's D7 page: by node
+                  // id on the single agsci D7 host (aliases can collide
+                  // across its domains), or on the node's own D7 site and
+                  // under its id there (MMI, the labs).
+                  const prodUrl = (data.sync_base || el.dataset.siteSyncProdBase) + (data.sync_path || '/node/' + data.nid);
                   if (openSyncWindow(prodUrl)) {
                     // Tell the destination page's load handler this URL is
                     // already synced so it does not re-open the window.

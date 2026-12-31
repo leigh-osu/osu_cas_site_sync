@@ -10,6 +10,32 @@ site; the D7 site sits behind the single `agsci.prod.oregonstate.edu`
 preview hostname. Every sync link therefore targets that one host (the
 block's *D7 sync base URL* setting), regardless of the active D10 domain.
 
+Two sources have their own D7 site, resolved by `D7Counterpart` (service
+`osu_cas_site_sync.d7_counterpart`):
+
+| content | D7 site | node address |
+|---------|---------|--------------|
+| MMI domain | `https://mmi.oregonstate.edu` | `/node/NID` less the 400000 offset; profiles `/user/UID` |
+| Ecohydrology, Bionaz Lab, Garcia Lab domains | the lab's live hostname | `/node/<D7 nid>` from `labs_import_map` |
+
+Lab content was imported with new node ids, so the D7 id comes from the
+`labs_import_map` table that `scripts-dev/labs_import.php` writes. People
+were nodes on the D7 Labs site, so a lab profile links to a node there. A
+profile or publication that already existed and was shared with a lab links
+to the lab's D7 page on the lab's domain and to its agsci original
+elsewhere. A page the import generated (Lab alumni) links to the lab's D7
+home page; a page that is not a node appends the request path to the lab's
+D7 host.
+
+The lab hostnames serve D7 only until each lab is cut over. Point a domain
+at wherever its D7 copy lives afterwards in `settings.php`:
+
+```php
+$settings['osu_cas_site_sync_d7_bases']['garcia_fw_oregonstate_edu'] = 'https://…';
+```
+
+The same setting overrides the MMI host.
+
 ## What it does
 
 - **D7 link** — the block shows a link to the current page on the D7 site.
@@ -66,10 +92,12 @@ hostnames, so the two directions stay separate everywhere:
   domain's hostname *in this environment* — never to production. A group
   selection uses the group's canonical domain (`field_domain_source`), or the
   default domain (agsci) when the group has none.
-- **The compare link always goes to the D7 host.** Its origin is the
-  block's configured D7 sync base URL — the same for every domain — and
-  node pages are addressed there as `/node/NID`, so stepping across domains
-  keeps the sync window on the one D7 site without alias conflicts.
+- **The compare link always goes to a D7 host.** Its origin is the
+  block's configured D7 sync base URL — the same for every agsci domain —
+  and node pages are addressed there as `/node/NID`, so stepping across
+  domains keeps the sync window on the one D7 site without alias conflicts.
+  MMI and lab content goes to its own D7 site (above); the step response
+  carries that address (`sync_base`, `sync_path`).
 
 The environment is detected from `IS_DDEV_PROJECT` and Acquia's
 `AH_SITE_ENVIRONMENT` (Acquia's `test` is this project's *stage*). Anything

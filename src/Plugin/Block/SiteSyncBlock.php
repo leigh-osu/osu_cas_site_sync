@@ -10,7 +10,7 @@ use Drupal\Core\Plugin\ContainerFactoryPluginInterface;
 use Drupal\Core\Routing\RouteMatchInterface;
 use Drupal\Core\Session\AccountInterface;
 use Drupal\Core\Url;
-use Drupal\Core\Database\Connection;
+use Drupal\osu_cas_site_sync\D7Counterpart;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\osu_cas_site_sync\ParagraphMap;
 use Drupal\osu_cas_site_sync\SiteSyncEnvironment;
@@ -19,6 +19,8 @@ use Symfony\Component\HttpFoundation\RequestStack;
 
 /**
  * Links the current page to its counterpart on the D7 site.
+ *
+ * Lab and MMI content links to its own D7 site (see D7Counterpart).
  *
  * Since the domain cutover the per-domain production hostnames serve this
  * D10 site, so the compare target is the D7 preview host
@@ -37,22 +39,6 @@ use Symfony\Component\HttpFoundation\RequestStack;
  * )
  */
 class SiteSyncBlock extends BlockBase implements ContainerFactoryPluginInterface {
-
-  /**
-   * The MMI domain id: its content syncs against the mmi D7 site.
-   */
-  const MMI_DOMAIN_ID = 'mmi_oregonstate_edu';
-
-  /**
-   * The mmi D7 site's base URL (its production hostname until cutover).
-   */
-  const MMI_D7_BASE_URL = 'https://mmi.oregonstate.edu';
-
-  /**
-   * The MMI migration's nid offset (MmiNidOffset::OFFSET, without the
-   * module dependency).
-   */
-  const MMI_NID_OFFSET = 400000;
 
   /**
    * The current route match.
@@ -90,23 +76,23 @@ class SiteSyncBlock extends BlockBase implements ContainerFactoryPluginInterface
   protected $paragraphMap;
 
   /**
-   * The database connection.
+   * The D7 counterpart resolver.
    *
-   * @var \Drupal\Core\Database\Connection
+   * @var \Drupal\osu_cas_site_sync\D7Counterpart
    */
-  protected $database;
+  protected $counterpart;
 
   /**
    * Constructs a new SiteSyncBlock.
    */
-  public function __construct(array $configuration, $plugin_id, $plugin_definition, RouteMatchInterface $route_match, RequestStack $request_stack, SiteSyncEnvironment $environment, EntityTypeManagerInterface $entity_type_manager, ParagraphMap $paragraph_map, Connection $database) {
+  public function __construct(array $configuration, $plugin_id, $plugin_definition, RouteMatchInterface $route_match, RequestStack $request_stack, SiteSyncEnvironment $environment, EntityTypeManagerInterface $entity_type_manager, ParagraphMap $paragraph_map, D7Counterpart $counterpart) {
     parent::__construct($configuration, $plugin_id, $plugin_definition);
     $this->routeMatch = $route_match;
     $this->requestStack = $request_stack;
     $this->environment = $environment;
     $this->entityTypeManager = $entity_type_manager;
     $this->paragraphMap = $paragraph_map;
-    $this->database = $database;
+    $this->counterpart = $counterpart;
   }
 
   /**
@@ -122,7 +108,7 @@ class SiteSyncBlock extends BlockBase implements ContainerFactoryPluginInterface
       $container->get('osu_cas_site_sync.environment'),
       $container->get('entity_type.manager'),
       $container->get('osu_cas_site_sync.paragraph_map'),
-      $container->get('database')
+      $container->get('osu_cas_site_sync.d7_counterpart')
     );
   }
 
@@ -198,33 +184,18 @@ class SiteSyncBlock extends BlockBase implements ContainerFactoryPluginInterface
     $node = $this->routeMatch->getParameter('node');
     $nid = ($node instanceof \Drupal\node\NodeInterface) ? $node->id() : NULL;
 
-    // Profiles were migrated from D7 user accounts, so the D7 counterpart of
-    // a profile node is the user page (/user/<uid>), not this node's path.
+    // The D7 site this page came from: the agsci one (the configured base
+    // URL) unless the node, or failing a node the active domain, belongs to
+    // a site with its own D7 source (MMI, the labs).
     $prod = $this->getProdBaseUrl();
-    $is_mmi = $node instanceof \Drupal\node\NodeInterface
-      ? $this->nodeIsMmi($node)
-      : $this->environment->getActiveDomainId() === self::MMI_DOMAIN_ID;
-    if ($is_mmi) {
-      // MMI content came from the separate mmi D7 site, which still serves
-      // its production hostname until that domain's cutover.
-      $prod = self::MMI_D7_BASE_URL;
-    }
-    if ($node instanceof \Drupal\node\NodeInterface
-      && $node->bundle() === 'osu_profile'
-      && ($uid = $is_mmi
-        ? $this->mmiD7UserIdForProfile((int) $node->id())
-        : $this->d7UserIdForProfile((int) $node->id()))) {
-      $url = $prod . '/user/' . $uid;
-    }
-    elseif ($nid) {
-      // /node/NID, never the alias: the same alias can exist on several
-      // domains, and on the single D7 site it resolves to whichever node
-      // happens to own it. MMI nids carry the migration's +400000 offset
-      // (profile nodes are auto-assigned below it and never hit this: they
-      // resolve to /user/<uid> above); the D7 site knows the original.
-      $url = $prod . '/node/' . ($is_mmi && $nid >= self::MMI_NID_OFFSET ? $nid - self::MMI_NID_OFFSET : $nid);
+    $active = $this->environment->getActiveDomainId();
+    if ($node instanceof \Drupal\node\NodeInterface) {
+      $counterpart = $this->counterpart->forNode($node, $active);
+      $prod = $counterpart['base'] ?? $prod;
+      $url = $prod . $counterpart['path'];
     }
     else {
+      $prod = $this->counterpart->baseForDomain($active) ?? $prod;
       $url = $prod . $request->getRequestUri();
     }
 
@@ -249,8 +220,8 @@ class SiteSyncBlock extends BlockBase implements ContainerFactoryPluginInterface
     // The production hostname is the recognisable name to label a domain
     // with (the label is often a long site title), but the URL stays in this
     // environment so picking a domain switches sites without leaving DDEV /
-    // dev / stage. The sync window needs no per-domain hostname: it always
-    // goes to the single D7 host, by node id.
+    // dev / stage. The sync window's host is resolved separately, per node
+    // (see D7Counterpart).
     $site_domains = [];
     foreach ($this->environment->getDomains() as $id => $info) {
       $site_domains[$id] = [
@@ -303,57 +274,6 @@ class SiteSyncBlock extends BlockBase implements ContainerFactoryPluginInterface
         'library' => ['osu_cas_site_sync/site_sync'],
       ],
     ];
-  }
-
-  /**
-   * Whether a node belongs to the MMI domain.
-   *
-   * MMI content was migrated from its own D7 site (not the agsci one), so
-   * its sync links must point there. The canonical domain is the signal:
-   * every MMI-migrated node sets field_domain_source to the mmi domain.
-   */
-  protected function nodeIsMmi(\Drupal\node\NodeInterface $node): bool {
-    return $node->hasField('field_domain_source')
-      && $node->get('field_domain_source')->target_id === self::MMI_DOMAIN_ID;
-  }
-
-  /**
-   * Resolves the mmi D7 uid an MMI profile node was migrated from.
-   */
-  protected function mmiD7UserIdForProfile(int $nid): ?int {
-    $table = 'migrate_map_mmi_profiles';
-    if (!$this->database->schema()->tableExists($table)) {
-      return NULL;
-    }
-    $uid = $this->database->select($table, 'm')
-      ->fields('m', ['sourceid1'])
-      ->condition('destid1', $nid)
-      ->execute()
-      ->fetchField();
-    return $uid ? (int) $uid : NULL;
-  }
-
-  /**
-   * Resolves the D7 uid a profile node was migrated from.
-   *
-   * @param int $nid
-   *   The osu_profile node id.
-   *
-   * @return int|null
-   *   The source D7 uid, or NULL if the migration map is unavailable or has
-   *   no row for this profile.
-   */
-  protected function d7UserIdForProfile(int $nid): ?int {
-    $table = 'migrate_map_upgrade_d7_user_to_profile';
-    if (!$this->database->schema()->tableExists($table)) {
-      return NULL;
-    }
-    $uid = $this->database->select($table, 'm')
-      ->fields('m', ['sourceid1'])
-      ->condition('destid1', $nid)
-      ->execute()
-      ->fetchField();
-    return $uid ? (int) $uid : NULL;
   }
 
   /**

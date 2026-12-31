@@ -57,7 +57,19 @@ class SlideshowController extends ControllerBase {
       // The node's own domain, so a selection that spans sites ("All Sites",
       // "All Affiliates") can send the browser to the host the node actually
       // renders on instead of 403ing on the current one.
-      return new JsonResponse(['url' => $url, 'nid' => $nid] + $this->nodeDomain($node));
+      $domain = $this->nodeDomain($node);
+      // The D7 page to show beside it, as it will be resolved on the host
+      // the browser lands on: the selected domain or group's, else the
+      // node's own. "sync_base" is NULL for the block's configured D7 host.
+      $counterpart = \Drupal::service('osu_cas_site_sync.d7_counterpart')
+        ->forNode($node, $this->selectedDomainId($site) ?? $domain['domain_id']);
+      return new JsonResponse([
+        'url' => $url,
+        'nid' => $nid,
+        'domain_url' => $domain['domain_url'],
+        'sync_base' => $counterpart['base'],
+        'sync_path' => $counterpart['path'],
+      ]);
     }
     return new RedirectResponse($url);
   }
@@ -69,10 +81,9 @@ class SlideshowController extends ControllerBase {
    *   The node.
    *
    * @return array
-   *   "domain_url": the node's canonical domain in this environment,
-   *   falling back to the first domain it is assigned to, NULL when no
-   *   domain can be resolved. (The sync window needs no per-domain URL:
-   *   it always goes to the single D7 host, by node id.)
+   *   "domain_id" and "domain_url": the node's canonical domain and its
+   *   address in this environment, falling back to the first domain it is
+   *   assigned to; both NULL when no domain can be resolved.
    */
   protected function nodeDomain($node): array {
     $id = NULL;
@@ -85,8 +96,32 @@ class SlideshowController extends ControllerBase {
     }
     $domains = \Drupal::service('osu_cas_site_sync.environment')->getDomains();
     return [
+      'domain_id' => isset($domains[$id]) ? $id : NULL,
       'domain_url' => $domains[$id]['url'] ?? NULL,
     ];
+  }
+
+  /**
+   * Resolves the domain a site selection sends the browser to.
+   *
+   * @param string $site
+   *   "all", "affiliates", "domain:<domain id>" or "group:<group id>".
+   *
+   * @return string|null
+   *   The selected domain, or the selected group's canonical domain; NULL
+   *   for a selection that spans sites.
+   */
+  protected function selectedDomainId(string $site): ?string {
+    if (str_starts_with($site, 'domain:')) {
+      return substr($site, 7);
+    }
+    if (str_starts_with($site, 'group:') && $this->entityTypeManager()->hasDefinition('group')) {
+      $group = $this->entityTypeManager()->getStorage('group')->load((int) substr($site, 6));
+      if ($group && $group->hasField('field_domain_source')) {
+        return $group->get('field_domain_source')->target_id ?: NULL;
+      }
+    }
+    return NULL;
   }
 
   /**
